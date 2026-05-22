@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS storage_file (
     ref_count INT NOT NULL DEFAULT 1,
     create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted TINYINT NOT NULL DEFAULT 0,
     UNIQUE KEY uk_file_md5_size (file_md5, file_size)
 );
 
@@ -64,6 +65,7 @@ CREATE TABLE IF NOT EXISTS upload_task (
     create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     expire_time DATETIME NULL,
+    deleted TINYINT NOT NULL DEFAULT 0,
     INDEX idx_user_upload (user_id, upload_id)
 );
 
@@ -80,6 +82,7 @@ CREATE TABLE IF NOT EXISTS file_share (
     download_count INT NOT NULL DEFAULT 0,
     create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted TINYINT NOT NULL DEFAULT 0,
     INDEX idx_user_share (user_id),
     INDEX idx_share_code (share_code)
 );
@@ -97,5 +100,7 @@ CREATE TABLE IF NOT EXISTS operation_log (
     status TINYINT NOT NULL DEFAULT 1,
     error_message TEXT,
     create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted TINYINT NOT NULL DEFAULT 0,
     INDEX idx_user_time (user_id, create_time)
 );
