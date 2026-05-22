@@ -1,0 +1,68 @@
+spring:
+  application:
+    name: cloud-drive
+  profiles:
+    active: dev
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+  servlet:
+    multipart:
+      max-file-size: 2GB
+      max-request-size: 2GB
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DATABASE:0}
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/cloud_drive?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true}
+    username: ${MYSQL_USER:cloud_drive}
+    password: ${MYSQL_PASSWORD:cloud_drive123}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  sql:
+    init:
+      mode: never
+      encoding: UTF-8
+server:
+  port: ${SERVER_PORT:8080}
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  api-docs:
+    path: /v3/api-docs
+
+cloud-drive:
+  security:
+    jwt-secret: ${JWT_SECRET:please_change_this_secret_please_change_this_secret}
+    jwt-expire-seconds: ${JWT_EXPIRE_SECONDS:86400}
+  storage:
+    endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+    access-key: ${MINIO_ACCESS_KEY:minioadmin}
+    secret-key: ${MINIO_SECRET_KEY:minioadmin}
+    bucket: ${MINIO_BUCKET:cloud-drive}
+    preview-bucket: ${MINIO_BUCKET:cloud-drive}
+    secure: ${MINIO_SECURE:false}
+  upload:
+    max-file-size-mb: ${UPLOAD_MAX_FILE_SIZE_MB:2048}
+    chunk-size-mb: ${UPLOAD_CHUNK_SIZE_MB:10}
+    task-expire-days: ${UPLOAD_TASK_EXPIRE_DAYS:3}
+  recycle-bin:
+    keep-days: ${RECYCLE_BIN_KEEP_DAYS:30}
+  share:
+    default-extract-code-length: ${SHARE_EXTRACT_CODE_LENGTH:4}
+  quota:
+    default-user-quota-bytes: ${DEFAULT_USER_QUOTA_BYTES:5368709120}
