@@ -69,13 +69,21 @@ On Windows PowerShell:
 
 ## Docker Compose
 
-`docker-compose.yml` starts MySQL, Redis and MinIO for local development:
+`docker-compose.yml` starts MySQL, Redis, MinIO and the API service:
 
 ```bash
+./mvnw -DskipTests package
 docker compose up -d
 ```
 
-The API runs from Maven against those services by default.
+On Windows PowerShell:
+
+```powershell
+.\mvnw.cmd -DskipTests package
+docker compose up -d
+```
+
+MySQL runs `schema.sql` and `data.sql` on first container initialization. If you already have an existing `mysql_data` volume, remove it before reinitializing the schema.
 
 ## Database
 
