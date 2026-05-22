@@ -4,6 +4,7 @@ import com.clouddrive.common.constant.AppConstants;
 import com.clouddrive.common.enums.ErrorCode;
 import com.clouddrive.common.exception.BusinessException;
 import com.clouddrive.common.util.FileTypeUtil;
+import com.clouddrive.common.util.Md5Util;
 import com.clouddrive.common.util.SafeFileNameUtil;
 import com.clouddrive.infrastructure.minio.MinioService;
 import com.clouddrive.infrastructure.redis.RedisKeys;
@@ -23,9 +24,11 @@ import com.clouddrive.module.file.service.UserFileService;
 import com.clouddrive.module.user.service.UserService;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -49,7 +52,13 @@ public class UploadServiceImpl implements UploadService {
 	public void simpleUpload(Long userId, Long parentId, String fileName, String fileMd5, MultipartFile file) {
 		String sanitizedName = SafeFileNameUtil.sanitize(fileName);
 		long size = file.getSize();
+		validateParentFolder(userId, parentId);
 		validateQuota(userId, size);
+		ensureUniqueFileName(userId, parentId, sanitizedName, null);
+		String actualMd5 = calculateMd5(file);
+		if (!actualMd5.equalsIgnoreCase(fileMd5)) {
+			throw new BusinessException(ErrorCode.BAD_REQUEST.getCode(), "file md5 mismatch");
+		}
 		StorageFile storageFile = storageFileService.findByMd5AndSize(fileMd5, size);
 		if (storageFile == null) {
 			String objectName = buildObjectName(sanitizedName);
@@ -68,19 +77,26 @@ public class UploadServiceImpl implements UploadService {
 
 	@Override
 	public boolean instantUploadCheck(Long userId, InstantUploadCheckRequest request) {
+		validateParentFolder(userId, request.getParentId());
 		StorageFile storageFile = storageFileService.findByMd5AndSize(request.getFileMd5(), request.getFileSize());
-		return storageFile != null;
+		if (storageFile == null) {
+			return false;
+		}
+		return !hasDuplicateName(userId, request.getParentId(), SafeFileNameUtil.sanitize(request.getFileName()), null);
 	}
 
 	@Override
 	@Transactional(rollbackFor = Exception.class)
 	public void instantUpload(Long userId, InstantUploadCheckRequest request) {
+		validateParentFolder(userId, request.getParentId());
 		StorageFile storageFile = storageFileService.findByMd5AndSize(request.getFileMd5(), request.getFileSize());
 		if (storageFile == null) {
 			throw new BusinessException(ErrorCode.FILE_NOT_FOUND);
 		}
+		String sanitizedName = SafeFileNameUtil.sanitize(request.getFileName());
+		ensureUniqueFileName(userId, request.getParentId(), sanitizedName, null);
 		validateQuota(userId, request.getFileSize());
-		saveUserFile(userId, request.getParentId(), storageFile, SafeFileNameUtil.sanitize(request.getFileName()), request.getFileSize());
+		saveUserFile(userId, request.getParentId(), storageFile, sanitizedName, request.getFileSize());
 		userService.addUsedQuota(userId, request.getFileSize());
 		storageFileService.createOrIncrease(storageFile.getFileMd5(), storageFile.getFileSize(), storageFile.getFileType(), storageFile.getMimeType(), storageFile.getBucketName(), storageFile.getObjectName());
 	}
@@ -88,14 +104,24 @@ public class UploadServiceImpl implements UploadService {
 	@Override
 	@Transactional(rollbackFor = Exception.class)
 	public UploadInitVO initChunkUpload(Long userId, ChunkInitRequest request) {
+		validateParentFolder(userId, request.getParentId());
+		String sanitizedName = SafeFileNameUtil.sanitize(request.getFileName());
+		ensureUniqueFileName(userId, request.getParentId(), sanitizedName, null);
 		validateQuota(userId, request.getFileSize());
+		StorageFile storageFile = storageFileService.findByMd5AndSize(request.getFileMd5(), request.getFileSize());
+		if (storageFile != null) {
+			saveUserFile(userId, request.getParentId(), storageFile, sanitizedName, request.getFileSize());
+			userService.addUsedQuota(userId, request.getFileSize());
+			storageFileService.createOrIncrease(storageFile.getFileMd5(), storageFile.getFileSize(), storageFile.getFileType(), storageFile.getMimeType(), storageFile.getBucketName(), storageFile.getObjectName());
+			return new UploadInitVO(null, List.of(), true);
+		}
 		String uploadId = UUID.randomUUID().toString().replace("-", "");
 		int totalChunks = (int) Math.ceil((double) request.getFileSize() / request.getChunkSize());
 		UploadTask task = new UploadTask();
 		task.setUploadId(uploadId);
 		task.setUserId(userId);
 		task.setParentId(request.getParentId());
-		task.setFileName(SafeFileNameUtil.sanitize(request.getFileName()));
+		task.setFileName(sanitizedName);
 		task.setFileMd5(request.getFileMd5());
 		task.setFileSize(request.getFileSize());
 		task.setChunkSize(request.getChunkSize());
@@ -118,7 +144,16 @@ public class UploadServiceImpl implements UploadService {
 		if (chunkIndex == null || chunkIndex < 0) {
 			throw new BusinessException(ErrorCode.BAD_REQUEST);
 		}
-		uploadTaskService.cacheUploadedChunk(uploadId, String.valueOf(chunkIndex));
+		if (!uploadTaskService.getUploadedChunks(uploadId).contains(String.valueOf(chunkIndex))) {
+			try {
+				Path temp = Files.createTempFile("chunk-", ".part");
+				chunkFile.transferTo(temp);
+				uploadTaskService.saveChunkFile(uploadId, chunkIndex, temp);
+			} catch (IOException e) {
+				throw new IllegalStateException("Failed to store chunk", e);
+			}
+			uploadTaskService.cacheUploadedChunk(uploadId, String.valueOf(chunkIndex));
+		}
 		task.setUploadedChunks(uploadTaskService.getUploadedChunks(uploadId).size());
 		if (task.getUploadedChunks() >= task.getTotalChunks()) {
 			task.setStatus("MERGING");
@@ -149,16 +184,34 @@ public class UploadServiceImpl implements UploadService {
 		StorageFile storageFile = storageFileService.findByMd5AndSize(task.getFileMd5(), task.getFileSize());
 		if (storageFile == null) {
 			String objectName = buildObjectName(task.getFileName());
-			try (InputStream inputStream = new java.io.ByteArrayInputStream(("merged:" + task.getFileName()).getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
-				minioService.putObject(AppConstants.DEFAULT_BUCKET, objectName, inputStream, task.getFileSize(), "application/octet-stream");
+			Path merged = null;
+			try {
+				merged = mergeChunkFiles(uploadId, task.getTotalChunks());
+				String md5 = Md5Util.md5(merged);
+				if (!md5.equalsIgnoreCase(task.getFileMd5())) {
+					throw new BusinessException(ErrorCode.BAD_REQUEST.getCode(), "merged file md5 mismatch");
+				}
+				try (InputStream inputStream = Files.newInputStream(merged)) {
+					minioService.putObject(AppConstants.DEFAULT_BUCKET, objectName, inputStream, task.getFileSize(), "application/octet-stream");
+				}
 			} catch (IOException e) {
 				throw new IllegalStateException("Failed to merge chunks", e);
+			} finally {
+				if (merged != null) {
+					try {
+						Files.deleteIfExists(merged);
+					} catch (IOException ignored) {
+					}
+				}
 			}
 			storageFile = storageFileService.createOrIncrease(task.getFileMd5(), task.getFileSize(), FileTypeUtil.categoryByFileName(task.getFileName()).name(), "application/octet-stream", AppConstants.DEFAULT_BUCKET, objectName);
+		} else {
+			storageFile = storageFileService.createOrIncrease(storageFile.getFileMd5(), storageFile.getFileSize(), storageFile.getFileType(), storageFile.getMimeType(), storageFile.getBucketName(), storageFile.getObjectName());
 		}
 		saveUserFile(userId, task.getParentId(), storageFile, task.getFileName(), task.getFileSize());
 		userService.addUsedQuota(userId, task.getFileSize());
 		uploadTaskService.deleteByUploadId(uploadId);
+		uploadTaskService.deleteAllChunkFiles(uploadId);
 	}
 
 	@Override
@@ -167,12 +220,37 @@ public class UploadServiceImpl implements UploadService {
 		UploadTask task = uploadTaskService.getByUploadId(uploadId);
 		if (task != null && task.getUserId().equals(userId)) {
 			uploadTaskService.deleteByUploadId(uploadId);
+			uploadTaskService.deleteAllChunkFiles(uploadId);
 		}
 	}
 
 	private void validateQuota(Long userId, Long size) {
-		if (userService.getById(userId).getTotalQuota() - userService.getById(userId).getUsedQuota() < size) {
+		var user = userService.getById(userId);
+		if (user == null) {
+			throw new BusinessException(ErrorCode.NOT_FOUND);
+		}
+		if (user.getTotalQuota() - user.getUsedQuota() < size) {
 			throw new BusinessException(ErrorCode.QUOTA_NOT_ENOUGH);
+		}
+	}
+
+	private boolean hasDuplicateName(Long userId, Long parentId, String fileName, Long excludeId) {
+		return userFileService.countByParentAndName(userId, parentId, fileName, excludeId) > 0;
+	}
+
+	private void ensureUniqueFileName(Long userId, Long parentId, String fileName, Long excludeId) {
+		if (hasDuplicateName(userId, parentId, fileName, excludeId)) {
+			throw new BusinessException(ErrorCode.DUPLICATE_FILE_NAME);
+		}
+	}
+
+	private void validateParentFolder(Long userId, Long parentId) {
+		if (parentId == null || parentId == 0) {
+			return;
+		}
+		UserFile parent = userFileService.getById(parentId);
+		if (parent == null || !parent.getUserId().equals(userId) || parent.getStatus() == 0 || parent.getIsFolder() == null || parent.getIsFolder() != 1) {
+			throw new BusinessException(ErrorCode.FOLDER_NOT_FOUND);
 		}
 	}
 
@@ -191,6 +269,29 @@ public class UploadServiceImpl implements UploadService {
 	}
 
 	private String buildObjectName(String fileName) {
-		return "files/" + UUID.randomUUID() + "_" + fileName;
+		java.time.LocalDate now = java.time.LocalDate.now();
+		return "files/" + now.getYear() + "/" + String.format("%02d", now.getMonthValue()) + "/" + String.format("%02d", now.getDayOfMonth()) + "/" + UUID.randomUUID() + "_" + fileName;
+	}
+
+	private Path mergeChunkFiles(String uploadId, int totalChunks) throws IOException {
+		Path merged = Files.createTempFile("merged-", ".bin");
+		try (var output = Files.newOutputStream(merged, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+			for (int i = 0; i < totalChunks; i++) {
+				Path chunk = uploadTaskService.getChunkFile(uploadId, i);
+				if (chunk == null || !Files.exists(chunk)) {
+					throw new BusinessException(ErrorCode.CHUNK_INCOMPLETE);
+				}
+				Files.copy(chunk, output);
+			}
+		}
+		return merged;
+	}
+
+	private String calculateMd5(MultipartFile file) {
+		try (InputStream inputStream = file.getInputStream()) {
+			return Md5Util.md5(inputStream);
+		} catch (IOException e) {
+			throw new IllegalStateException("Failed to calculate file md5", e);
+		}
 	}
 }
