@@ -13,4 +13,6 @@ public interface RecycleBinService {
 	void purge(Long userId, Long id);
 
 	void clear(Long userId);
+
+	void clearExpired(int keepDays);
 }

@@ -10,6 +10,9 @@ import com.clouddrive.module.file.service.RecycleBinService;
 import com.clouddrive.module.file.service.StorageFileService;
 import com.clouddrive.module.file.service.UserFileService;
 import com.clouddrive.module.user.service.UserService;
+import com.clouddrive.module.file.mapper.UserFileMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import java.time.LocalDateTime;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -22,6 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class RecycleBinServiceImpl implements RecycleBinService {
 
 	private final UserFileService userFileService;
+	private final UserFileMapper userFileMapper;
 	private final StorageFileService storageFileService;
 	private final UserService userService;
 	private final MinioService minioService;
@@ -55,6 +59,21 @@ public class RecycleBinServiceImpl implements RecycleBinService {
 		}
 	}
 
+	@Override
+	@Transactional(rollbackFor = Exception.class)
+	public void clearExpired(int keepDays) {
+		LocalDateTime cutoff = LocalDateTime.now().minusDays(keepDays);
+		List<UserFile> expired = userFileMapper.selectList(new LambdaQueryWrapper<UserFile>()
+			.eq(UserFile::getStatus, 0)
+			.le(UserFile::getDeletedTime, cutoff));
+		Set<Long> expiredIds = new HashSet<>(expired.stream().map(UserFile::getId).toList());
+		for (UserFile file : expired) {
+			if (file.getParentId() == null || file.getParentId() == 0 || !expiredIds.contains(file.getParentId())) {
+				purgeRecursively(file.getUserId(), file.getId());
+			}
+		}
+	}
+
 	private void restoreRecursively(Long userId, Long id) {
 		UserFile file = userFileService.getById(id);
 		if (file == null || !file.getUserId().equals(userId)) {
@@ -64,7 +83,10 @@ public class RecycleBinServiceImpl implements RecycleBinService {
 		file.setDeletedTime(null);
 		userFileService.update(file);
 		if (file.getIsFolder() != null && file.getIsFolder() == 1) {
-			for (UserFile child : userFileService.listRecycleBin(userId).stream().filter(item -> id.equals(item.getParentId())).toList()) {
+			for (UserFile child : userFileMapper.selectList(new LambdaQueryWrapper<UserFile>()
+					.eq(UserFile::getUserId, userId)
+					.eq(UserFile::getParentId, id)
+					.eq(UserFile::getStatus, 0))) {
 				restoreRecursively(userId, child.getId());
 			}
 		}
@@ -76,7 +98,10 @@ public class RecycleBinServiceImpl implements RecycleBinService {
 			return;
 		}
 		if (file.getIsFolder() != null && file.getIsFolder() == 1) {
-			for (UserFile child : userFileService.listRecycleBin(userId).stream().filter(item -> id.equals(item.getParentId())).toList()) {
+			for (UserFile child : userFileMapper.selectList(new LambdaQueryWrapper<UserFile>()
+					.eq(UserFile::getUserId, userId)
+					.eq(UserFile::getParentId, id)
+					.eq(UserFile::getStatus, 0))) {
 				purgeRecursively(userId, child.getId());
 			}
 		}

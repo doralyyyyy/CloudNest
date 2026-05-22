@@ -1,11 +1,17 @@
 package com.clouddrive.module.admin.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.clouddrive.common.enums.ErrorCode;
+import com.clouddrive.common.exception.BusinessException;
+import com.clouddrive.config.AppProperties;
 import com.clouddrive.module.admin.model.vo.AdminStatisticsVO;
+import com.clouddrive.module.admin.model.vo.SystemConfigVO;
 import com.clouddrive.module.admin.service.AdminService;
 import com.clouddrive.module.file.entity.StorageFile;
 import com.clouddrive.module.file.mapper.StorageFileMapper;
 import com.clouddrive.module.file.mapper.UserFileMapper;
+import com.clouddrive.module.operation.entity.OperationLog;
+import com.clouddrive.module.operation.service.OperationLogService;
 import com.clouddrive.module.share.entity.FileShare;
 import com.clouddrive.module.share.mapper.FileShareMapper;
 import com.clouddrive.module.user.entity.SysUser;
@@ -24,6 +30,8 @@ public class AdminServiceImpl implements AdminService {
 	private final UserFileMapper userFileMapper;
 	private final StorageFileMapper storageFileMapper;
 	private final FileShareMapper fileShareMapper;
+	private final OperationLogService operationLogService;
+	private final AppProperties appProperties;
 
 	@Override
 	public List<SysUser> listUsers() {
@@ -33,19 +41,24 @@ public class AdminServiceImpl implements AdminService {
 	@Override
 	public void updateUserStatus(Long userId, Integer status) {
 		SysUser user = sysUserMapper.selectById(userId);
-		if (user != null) {
-			user.setStatus(status);
-			sysUserMapper.updateById(user);
+		if (user == null) {
+			throw new BusinessException(ErrorCode.NOT_FOUND);
 		}
+		user.setStatus(status);
+		sysUserMapper.updateById(user);
 	}
 
 	@Override
 	public void adjustUserQuota(Long userId, Long totalQuota) {
 		SysUser user = sysUserMapper.selectById(userId);
-		if (user != null) {
-			user.setTotalQuota(totalQuota);
-			sysUserMapper.updateById(user);
+		if (user == null) {
+			throw new BusinessException(ErrorCode.NOT_FOUND);
 		}
+		if (totalQuota < user.getUsedQuota()) {
+			throw new BusinessException(ErrorCode.BAD_REQUEST.getCode(), "quota cannot be smaller than used quota");
+		}
+		user.setTotalQuota(totalQuota);
+		sysUserMapper.updateById(user);
 	}
 
 	@Override
@@ -64,5 +77,21 @@ public class AdminServiceImpl implements AdminService {
 	@Override
 	public List<FileShare> listShares() {
 		return fileShareMapper.selectList(new LambdaQueryWrapper<FileShare>().orderByDesc(FileShare::getCreateTime));
+	}
+
+	@Override
+	public List<OperationLog> listOperationLogs(int limit) {
+		return operationLogService.listRecent(limit);
+	}
+
+	@Override
+	public SystemConfigVO systemConfig() {
+		return new SystemConfigVO(
+			appProperties.getUpload().getMaxFileSizeMb(),
+			appProperties.getUpload().getChunkSizeMb(),
+			appProperties.getUpload().getTaskExpireDays(),
+			appProperties.getRecycleBin().getKeepDays(),
+			appProperties.getQuota().getDefaultUserQuotaBytes(),
+			appProperties.getStorage().getBucket());
 	}
 }

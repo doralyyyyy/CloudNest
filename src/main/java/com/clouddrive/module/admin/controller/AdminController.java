@@ -4,6 +4,7 @@ import com.clouddrive.common.annotation.OperationLog;
 import com.clouddrive.common.annotation.RequireAdmin;
 import com.clouddrive.common.model.Result;
 import com.clouddrive.module.admin.model.vo.AdminStatisticsVO;
+import com.clouddrive.module.admin.model.vo.SystemConfigVO;
 import com.clouddrive.module.admin.service.AdminService;
 import com.clouddrive.module.share.entity.FileShare;
 import com.clouddrive.module.user.entity.SysUser;
@@ -51,5 +52,15 @@ public class AdminController {
 	@GetMapping("/shares")
 	public Result<List<FileShare>> shares() {
 		return Result.success(adminService.listShares());
+	}
+
+	@GetMapping("/logs")
+	public Result<List<com.clouddrive.module.operation.entity.OperationLog>> logs(@RequestParam(defaultValue = "100") Integer limit) {
+		return Result.success(adminService.listOperationLogs(limit));
+	}
+
+	@GetMapping("/system/config")
+	public Result<SystemConfigVO> config() {
+		return Result.success(adminService.systemConfig());
 	}
 }
