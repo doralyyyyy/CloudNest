@@ -3,6 +3,7 @@ package com.clouddrive.module.share.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.clouddrive.common.enums.ErrorCode;
 import com.clouddrive.common.exception.BusinessException;
+import com.clouddrive.common.util.FileTypeUtil;
 import com.clouddrive.module.file.entity.UserFile;
 import com.clouddrive.module.file.entity.StorageFile;
 import com.clouddrive.module.file.service.FileService;
@@ -117,7 +118,7 @@ public class FileShareServiceImpl implements FileShareService {
 	@Override
 	public PublicShareVO publicInfo(String shareCode) {
 		FileShare share = getByShareCode(shareCode);
-		UserFile file = fileService.getFileById(share.getFileId());
+		UserFile file = getActiveSharedFile(share);
 		PublicShareVO vo = new PublicShareVO();
 		vo.setShareCode(share.getShareCode());
 		vo.setFileName(file == null ? null : file.getFileName());
@@ -135,32 +136,38 @@ public class FileShareServiceImpl implements FileShareService {
 	@Override
 	public void verifyExtractCode(String shareCode, String extractCode) {
 		FileShare share = getByShareCode(shareCode);
-		if (!share.getExtractCode().equalsIgnoreCase(extractCode)) {
+		if (extractCode == null || !share.getExtractCode().equalsIgnoreCase(extractCode)) {
 			throw new BusinessException(ErrorCode.EXTRACT_CODE_ERROR);
 		}
 	}
 
 	@Override
 	@Transactional(rollbackFor = Exception.class)
-	public void saveToMyDrive(Long userId, String shareCode, String extractCode) {
+	public void saveToMyDrive(Long userId, String shareCode, String extractCode, Long targetParentId) {
 		verifyExtractCode(shareCode, extractCode);
 		FileShare share = getByShareCode(shareCode);
-		UserFile source = fileService.getFileById(share.getFileId());
-		if (source == null) {
-			throw new BusinessException(ErrorCode.FILE_NOT_FOUND);
+		UserFile source = getActiveSharedFile(share);
+		validateTargetParent(userId, targetParentId);
+		long totalSize = calculateTotalFileSize(source);
+		userService.addUsedQuota(userId, totalSize);
+		try {
+			copyNodeRecursively(userId, source, targetParentId == null ? 0L : targetParentId);
+		} catch (RuntimeException e) {
+			userService.subtractUsedQuota(userId, totalSize);
+			throw e;
 		}
-		userService.addUsedQuota(userId, source.getFileSize());
-		FileShare current = fileShareMapper.selectById(share.getId());
-		current.setSaveCount(current.getSaveCount() + 1);
-		fileShareMapper.updateById(current);
+		increaseSaveCount(share.getId());
 	}
 
 	@Override
 	public String downloadUrl(String shareCode, String extractCode) {
 		verifyExtractCode(shareCode, extractCode);
 		FileShare share = getByShareCode(shareCode);
-		UserFile file = fileService.getFileById(share.getFileId());
-		if (file == null || file.getStorageFileId() == null) {
+		UserFile file = getActiveSharedFile(share);
+		if (file.getIsFolder() != null && file.getIsFolder() == 1) {
+			throw new BusinessException(ErrorCode.BAD_REQUEST.getCode(), "folder share download uses zip endpoint");
+		}
+		if (file.getStorageFileId() == null) {
 			throw new BusinessException(ErrorCode.FILE_NOT_FOUND);
 		}
 		StorageFile storageFile = storageFileService.getById(file.getStorageFileId());
@@ -169,6 +176,103 @@ public class FileShareServiceImpl implements FileShareService {
 		}
 		increaseDownloadCount(share.getId());
 		return minioService.presignedGetUrl(storageFile.getBucketName(), storageFile.getObjectName(), 3600);
+	}
+
+	@Override
+	@Transactional(rollbackFor = Exception.class)
+	public void cleanupExpiredShares() {
+		List<FileShare> expiredShares = fileShareMapper.selectList(new LambdaQueryWrapper<FileShare>()
+			.eq(FileShare::getStatus, 1)
+			.isNotNull(FileShare::getExpireTime)
+			.lt(FileShare::getExpireTime, LocalDateTime.now()));
+		for (FileShare share : expiredShares) {
+			share.setStatus(0);
+			fileShareMapper.updateById(share);
+		}
+	}
+
+	private UserFile getActiveSharedFile(FileShare share) {
+		UserFile file = fileService.getFileById(share.getFileId());
+		if (file == null || file.getStatus() == null || file.getStatus() == 0) {
+			throw new BusinessException(ErrorCode.FILE_NOT_FOUND);
+		}
+		return file;
+	}
+
+	private void validateTargetParent(Long userId, Long targetParentId) {
+		if (targetParentId == null || targetParentId == 0) {
+			return;
+		}
+		UserFile parent = userFileService.getById(targetParentId);
+		if (parent == null || !parent.getUserId().equals(userId) || parent.getStatus() == 0 || parent.getIsFolder() == null || parent.getIsFolder() != 1) {
+			throw new BusinessException(ErrorCode.FOLDER_NOT_FOUND);
+		}
+	}
+
+	private long calculateTotalFileSize(UserFile source) {
+		if (source.getIsFolder() == null || source.getIsFolder() == 0) {
+			return source.getFileSize() == null ? 0L : source.getFileSize();
+		}
+		return listActiveChildren(source).stream().mapToLong(this::calculateTotalFileSize).sum();
+	}
+
+	private UserFile copyNodeRecursively(Long targetUserId, UserFile source, Long targetParentId) {
+		UserFile copied = copyMetadata(targetUserId, source, targetParentId);
+		userFileService.save(copied);
+		if (source.getIsFolder() != null && source.getIsFolder() == 1) {
+			for (UserFile child : listActiveChildren(source)) {
+				copyNodeRecursively(targetUserId, child, copied.getId());
+			}
+		} else if (source.getStorageFileId() != null) {
+			StorageFile storageFile = storageFileService.getById(source.getStorageFileId());
+			if (storageFile == null) {
+				throw new BusinessException(ErrorCode.FILE_NOT_FOUND);
+			}
+			storageFileService.createOrIncrease(storageFile.getFileMd5(), storageFile.getFileSize(), storageFile.getFileType(), storageFile.getMimeType(), storageFile.getBucketName(), storageFile.getObjectName());
+		}
+		return copied;
+	}
+
+	private UserFile copyMetadata(Long targetUserId, UserFile source, Long targetParentId) {
+		UserFile copied = new UserFile();
+		copied.setUserId(targetUserId);
+		copied.setParentId(targetParentId == null ? 0L : targetParentId);
+		copied.setStorageFileId(source.getStorageFileId());
+		copied.setFileName(buildAvailableName(targetUserId, copied.getParentId(), source.getFileName(), source.getIsFolder()));
+		copied.setFileExt(source.getFileExt());
+		copied.setFileSize(source.getFileSize() == null ? 0L : source.getFileSize());
+		copied.setFileCategory(source.getFileCategory() == null ? FileTypeUtil.categoryByFileName(source.getFileName()).name() : source.getFileCategory());
+		copied.setIsFolder(source.getIsFolder());
+		copied.setStatus(1);
+		return copied;
+	}
+
+	private List<UserFile> listActiveChildren(UserFile folder) {
+		return userFileService.listByUserAndParent(folder.getUserId(), folder.getId()).stream()
+			.filter(item -> item.getStatus() != null && item.getStatus() == 1)
+			.toList();
+	}
+
+	private String buildAvailableName(Long userId, Long parentId, String originalName, Integer isFolder) {
+		if (userFileService.countByParentAndName(userId, parentId, originalName) == 0) {
+			return originalName;
+		}
+		String base = originalName;
+		String ext = "";
+		if (isFolder == null || isFolder == 0) {
+			int index = originalName.lastIndexOf('.');
+			if (index > 0) {
+				base = originalName.substring(0, index);
+				ext = originalName.substring(index);
+			}
+		}
+		for (int i = 1; i < 10_000; i++) {
+			String candidate = base + " (" + i + ")" + ext;
+			if (userFileService.countByParentAndName(userId, parentId, candidate) == 0) {
+				return candidate;
+			}
+		}
+		throw new BusinessException(ErrorCode.DUPLICATE_FILE_NAME);
 	}
 
 	private String randomCode() {

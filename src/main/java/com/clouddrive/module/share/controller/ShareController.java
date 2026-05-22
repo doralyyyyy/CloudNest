@@ -8,8 +8,11 @@ import com.clouddrive.module.share.model.dto.CreateShareRequest;
 import com.clouddrive.module.share.model.dto.VerifyShareRequest;
 import com.clouddrive.module.share.model.vo.PublicShareVO;
 import com.clouddrive.module.share.model.vo.ShareVO;
+import com.clouddrive.module.file.service.MediaService;
 import com.clouddrive.module.share.service.FileShareService;
 import jakarta.validation.Valid;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -27,6 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class ShareController {
 
 	private final FileShareService fileShareService;
+	private final MediaService mediaService;
 
 	@PostMapping
 	@OperationLog(module = "share", operation = "createShare")
@@ -60,13 +64,18 @@ public class ShareController {
 
 	@PostMapping("/public/{shareCode}/save")
 	public Result<Void> save(@PathVariable String shareCode, @Valid @RequestBody VerifyShareRequest request) {
-		fileShareService.saveToMyDrive(UserContextHolder.getUserId(), shareCode, request.getExtractCode());
+		fileShareService.saveToMyDrive(UserContextHolder.getUserId(), shareCode, request.getExtractCode(), request.getTargetParentId());
 		return Result.success(null);
 	}
 
 	@GetMapping("/public/{shareCode}/download")
 	public Result<String> download(@PathVariable String shareCode, @RequestParam String extractCode) {
-		return Result.success(fileShareService.downloadUrl(shareCode, extractCode));
+		return Result.success(mediaService.shareDownloadUrl(shareCode, extractCode));
+	}
+
+	@GetMapping("/public/{shareCode}/download-zip")
+	public void downloadZip(@PathVariable String shareCode, @RequestParam String extractCode, HttpServletResponse response) throws IOException {
+		mediaService.shareDownloadZip(shareCode, extractCode, response);
 	}
 
 	private ShareVO toVO(FileShare share) {

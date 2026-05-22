@@ -10,4 +10,6 @@ public class VerifyShareRequest {
 	@NotBlank(message = "extractCode is required")
 	@Size(max = 16, message = "extractCode too long")
 	private String extractCode;
+
+	private Long targetParentId = 0L;
 }

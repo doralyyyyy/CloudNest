@@ -24,7 +24,9 @@ public interface FileShareService {
 
 	void verifyExtractCode(String shareCode, String extractCode);
 
-	void saveToMyDrive(Long userId, String shareCode, String extractCode);
+	void saveToMyDrive(Long userId, String shareCode, String extractCode, Long targetParentId);
 
 	String downloadUrl(String shareCode, String extractCode);
+
+	void cleanupExpiredShares();
 }
