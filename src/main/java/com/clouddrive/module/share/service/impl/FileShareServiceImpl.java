@@ -142,7 +142,8 @@ public class FileShareServiceImpl implements FileShareService {
 
 	@Override
 	@Transactional(rollbackFor = Exception.class)
-	public void saveToMyDrive(Long userId, String shareCode) {
+	public void saveToMyDrive(Long userId, String shareCode, String extractCode) {
+		verifyExtractCode(shareCode, extractCode);
 		FileShare share = getByShareCode(shareCode);
 		UserFile source = fileService.getFileById(share.getFileId());
 		if (source == null) {
@@ -155,7 +156,8 @@ public class FileShareServiceImpl implements FileShareService {
 	}
 
 	@Override
-	public String downloadUrl(String shareCode) {
+	public String downloadUrl(String shareCode, String extractCode) {
+		verifyExtractCode(shareCode, extractCode);
 		FileShare share = getByShareCode(shareCode);
 		UserFile file = fileService.getFileById(share.getFileId());
 		if (file == null || file.getStorageFileId() == null) {

@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -58,14 +59,14 @@ public class ShareController {
 	}
 
 	@PostMapping("/public/{shareCode}/save")
-	public Result<Void> save(@PathVariable String shareCode) {
-		fileShareService.saveToMyDrive(UserContextHolder.getUserId(), shareCode);
+	public Result<Void> save(@PathVariable String shareCode, @Valid @RequestBody VerifyShareRequest request) {
+		fileShareService.saveToMyDrive(UserContextHolder.getUserId(), shareCode, request.getExtractCode());
 		return Result.success(null);
 	}
 
 	@GetMapping("/public/{shareCode}/download")
-	public Result<String> download(@PathVariable String shareCode) {
-		return Result.success(fileShareService.downloadUrl(shareCode));
+	public Result<String> download(@PathVariable String shareCode, @RequestParam String extractCode) {
+		return Result.success(fileShareService.downloadUrl(shareCode, extractCode));
 	}
 
 	private ShareVO toVO(FileShare share) {
