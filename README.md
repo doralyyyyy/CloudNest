@@ -1,6 +1,6 @@
-# CloudDrive
+# CloudNest
 
-CloudDrive is a Spring Boot based distributed net disk backend. It provides user authentication, file and folder management, upload/download, recycle bin, sharing, quota management and admin APIs.
+CloudNest is a Spring Boot based distributed net disk backend. It provides user authentication, file and folder management, upload/download, recycle bin, sharing, quota management and admin APIs.
 
 ## Tech Stack
 
